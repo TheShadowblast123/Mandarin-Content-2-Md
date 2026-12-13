@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"github.com/go-ego/gpy"
 	"github.com/go-ego/gse"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -25,11 +27,122 @@ type Entry struct {
 	Definitions map[string]string `json:"definitions"`
 }
 type Dictionary map[string]Entry
+type SafeFile struct {
+	mu   sync.Mutex
+	file *os.File
+}
+
+type SafeSlice struct {
+	mu    sync.Mutex
+	items []string
+}
+
+func (s *SafeSlice) AddIfAbsent(item string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slices.Contains(s.items, item) {
+		return true
+	}
+	s.items = append(s.items, item)
+	return false
+}
+
+func (sf *SafeFile) Write(s string) error {
+	sf.mu.Lock()
+	defer sf.mu.Unlock()
+	if err := sf.file.Truncate(0); err != nil {
+		return err
+	}
+	if _, err := sf.file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := sf.file.WriteString(s)
+	return err
+}
+
+// Append writes s at the current end of file.
+func (sf *SafeFile) Append(s string) error {
+	sf.mu.Lock()
+	defer sf.mu.Unlock()
+	if _, err := sf.file.Seek(0, io.SeekEnd); err != nil {
+		return err
+	}
+	_, err := sf.file.WriteString(s)
+	return err
+}
+
+func (sf *SafeFile) Close() error {
+	sf.mu.Lock()
+	defer sf.mu.Unlock()
+	return sf.file.Close()
+}
+
+type FileRegistry struct {
+	mu    sync.Mutex
+	files map[string]*SafeFile
+}
+
+func NewFileReistry() *FileRegistry {
+	return &FileRegistry{files: make(map[string]*SafeFile)}
+}
+
+func (r *FileRegistry) Get(path string) (*SafeFile, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if sf, ok := r.files[path]; ok {
+		return sf, nil
+	}
+	// no O_TRUNC here: Rewrite does the truncation; creation just makes an empty file
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return nil, err
+	}
+	sf := &SafeFile{file: f}
+	r.files[path] = sf
+	return sf, nil
+}
+
+func (r *FileRegistry) CloseAll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, sf := range r.files {
+		_ = sf.Close()
+	}
+	r.files = make(map[string]*SafeFile)
+}
+
+var registry = NewFileReistry()
+
+func appendLine(path, line string) {
+	sf, err := registry.Get(path)
+	if err != nil {
+		log.Printf("could not open '%s' due to the following error: %v", path, err)
+		return
+	}
+	if err := sf.Append(line); err != nil {
+		log.Printf("could not write to'%s' due to the following error: %v", path, err)
+	}
+}
+func WriteToReigstry(file, inputSource, input, output string) {
+	sf, err := registry.Get(file)
+	if err != nil {
+		log.Printf("While trying to open file '%s' for %s '%s' encountered the following error: %v", file, inputSource, input, err)
+		return
+	}
+	if err := sf.Write(output); err != nil {
+
+		log.Printf("While trying to write to file '%s' for %s '%s' encountered the following error: %v", file, inputSource, input, err)
+	}
+
+}
 
 var dict Dictionary
 
 //go:embed all_cedict.json
 var cedict []byte
+
+var sentenceData SafeSlice
+var wordData SafeSlice
 
 func main() {
 	seg.LoadDictEmbed("zh")
@@ -88,19 +201,34 @@ func main() {
 			name: string(content),
 		})
 	}
+
 	fmt.Println(len(inputs))
-	wordData := []string{}
-	sentenceData := []string{}
-	//contentData := []string{}
-	//Read Old Information
-	/*jump, bail := loadData(contentPath, &contentData)
-	if bail {
-		return
-	}
-	if jump {
-		goto Write
-	}*/
-	jump, bail := loadData(sentencesPath, &sentenceData)
+	var jump, bail bool
+
+	// ONLY UNCOMMENT FOR TESTING PORPOISES
+	/*
+		if len(os.Args) > 3 {
+			fmt.Println("Activated temporary testing mode, deleting all previous files")
+			clearDir(contentPath)
+			clearDir(sentencesPath)
+			clearDir(wordsPath)
+			goto Write
+		}
+		//This code was meant to possibly combat content markdown issues
+		//As this problem has long since been solved in another manner, it has been abandoned
+		//in a much older state. use SafeSlice if you wish to bring it back and
+		//concurrently write
+
+		//contentData := []string{}
+		//Read Old Information
+		/*jump, bail := loadData(contentPath, &contentData)
+		if bail {
+			return:
+		}
+		if jump {
+			goto Write
+		}*/
+	jump, bail = loadData(sentencesPath, &sentenceData.items)
 	if bail {
 		fmt.Println("bailed sentences")
 		return
@@ -108,60 +236,64 @@ func main() {
 	if jump {
 		goto Write
 	}
-	_, bail = loadData(wordsPath, &wordData)
+	_, bail = loadData(wordsPath, &wordData.items)
 	if bail {
 		fmt.Println("bailed words")
 		return
 	}
 Write:
 	//Write New information
+	var wg sync.WaitGroup
 	for _, input := range inputs {
 		for contentName, content := range input {
 			fmt.Println(contentName)
 			for _, sentenceO := range ContentParse(content, contentPath, contentName) {
-				sentence := removeReserved(sentenceO)
-				if slices.Contains(sentenceData, sentence) {
-					f, err := os.OpenFile(filepath.Join(sentencesPath, sentence)+".md", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-					defer f.Close()
-					if err != nil {
-						fmt.Println(err)
-						continue
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sentence := removeReserved(sentenceO)
+					if sentenceData.AddIfAbsent(sentence) {
+						appendLine(filepath.Join(sentencesPath, sentence)+".md", fmt.Sprintf("[[%s]] \n", contentName))
+						return
 					}
-					if _, err := f.WriteString(fmt.Sprintf("[[%s]] \n", contentName)); err != nil {
-						fmt.Println(err)
-						continue
+					var currentSentence SafeSlice
+					//only SentenceParse requires the original sentence to keep punctuation in the original sentence and not change meaning
+					for _, word := range SentenceParse(sentenceO, sentencesPath, contentName) {
+						wg.Add(1)
+						go func() {
+							defer wg.Done()
+							if currentSentence.AddIfAbsent(word) {
+								return
+							}
+							if wordData.AddIfAbsent(word) {
+								appendLine(filepath.Join(wordsPath, word)+".md", fmt.Sprintf("[[%s]] \n", sentence))
+								return
+							}
+							WordParse(word, wordsPath, sentence)
+						}()
 					}
-					continue
-				}
-				sentenceData = append(sentenceData, sentence)
-				currentSentence := []string{}
-				//only SentenceParse requires the original sentence to keep punctuation in the original sentence and not change meaning
-				for _, word := range SentenceParse(sentenceO, sentencesPath, contentName) {
-					if slices.Contains(currentSentence, word) {
-						continue
-					}
-					if slices.Contains(wordData, word) {
-						currentSentence = append(currentSentence, word)
-						f, err := os.OpenFile(filepath.Join(wordsPath, word)+".md", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-						defer f.Close()
-						if err != nil {
-							fmt.Println(err)
-							continue
-						}
-						if _, err := f.WriteString(fmt.Sprintf("[[%s]] \n", sentence)); err != nil {
-							fmt.Println(err)
-							continue
-						}
-						continue
-					}
-					currentSentence = append(currentSentence, word)
-					wordData = append(wordData, word)
-					WordParse(word, wordsPath, sentence)
-				}
+				}()
 			}
+			wg.Wait()
+			registry.CloseAll()
 		}
 	}
 }
+func clearDir(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		fmt.Printf("encountered error: %v\n", err)
+		return
+	}
+	for _, entry := range entries {
+		err = os.RemoveAll(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			fmt.Printf("encountered error: %v\n", err)
+			continue
+		}
+	}
+}
+
 func loadData(path string, data *[]string) (bool, bool) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
@@ -211,9 +343,9 @@ func ContentParse(input, path, contentName string) []string {
 	matchPunct := []rune{'\'', '"', '》', '’', '”', '﹏', '”', '’'}
 	lines := strings.Split(input, "\n")
 	file := make([]string, 0, len(lines)*2+5)
-	file = append(file, "# Content")
+	file = append(file, []string{"# Content", ""}...)
 	file = append(file, strings.Split(input, "\n")...)
-	file = append(file, []string{"", "", ""}...)
+	file = append(file, []string{"", "", "", "# Notes"}...)
 	file = append(file, "# Notes")
 	output := []string{}
 	sentence := []rune{}
@@ -274,6 +406,7 @@ func ContentParse(input, path, contentName string) []string {
 		sentence = append(sentence, i)
 	}
 
+	log.Printf("Attempting to write notes to %s", outfile)
 	err := os.WriteFile(outfile, []byte(strings.Join(file, "\n")+"\n"), 0644)
 	if err != nil {
 		fmt.Println(err)
@@ -336,10 +469,8 @@ func SentenceParse(input, path, contentName string) []string {
 		}
 	}
 	file += fmt.Sprintf("pinyin: %s\n\nTranslation: \n\n\n\nWords: %s\n\nContent: [[%s]]\n", out, words, contentName)
-	err := os.WriteFile(outfile, []byte(file), 0644)
-	if err != nil {
-		fmt.Println(err)
-	}
+	log.Printf("Attempting to write notes to %s", outfile)
+	WriteToReigstry(outfile, "sentence", input, file)
 
 	//fmt.Printf("created %s\n", outfile)
 	return output
@@ -370,17 +501,13 @@ func WordParse(input, path, sentence string) {
 	if !ok {
 
 		output += fmt.Sprintf("Pinyin: \n\nDefintion: \n\nSentence: \n[[%s]]\n", sentence)
-		err := os.WriteFile(outfile, []byte(output), 0644)
-		if err != nil {
-			fmt.Println(err)
-		}
-
-		//fmt.Printf("created %s\n", outfile)
+		log.Printf("Attempting to write blank stub to %s", outfile)
+		WriteToReigstry(outfile, "word", input, output)
 		return
 	}
 	pinyinLast := len(data.Pinyin) - 1
 	for i, pinyin := range data.Pinyin {
-		pinyins += ConvertNumberedPinyin(pinyin)
+		pinyins += strings.ReplaceAll(ConvertNumberedPinyin(pinyin), " ", "")
 		if i < pinyinLast {
 			pinyins += ", "
 		}
@@ -394,11 +521,9 @@ func WordParse(input, path, sentence string) {
 		}
 		i++
 	}
+	log.Printf("Attempting to write to %s", outfile)
 	output += fmt.Sprintf("Pinyin: %s\n\nDefintion:\n%s\n\nSentences: \n[[%s]]\n", pinyins, definitions, sentence)
-	err := os.WriteFile(outfile, []byte(output), 0644)
-	if err != nil {
-		fmt.Println(err)
-	}
+	WriteToReigstry(outfile, "word", input, output)
 
 	//fmt.Printf("created %s\n", outfile)
 }
