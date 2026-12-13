@@ -349,7 +349,6 @@ func ContentParse(input, path, contentName string) []string {
 	file = append(file, []string{"# Content", ""}...)
 	file = append(file, strings.Split(input, "\n")...)
 	file = append(file, []string{"", "", "", "# Notes"}...)
-	file = append(file, "# Notes")
 	output := []string{}
 	sentence := []rune{}
 	matcher := -1
