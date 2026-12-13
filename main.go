@@ -245,38 +245,41 @@ Write:
 	//Write New information
 	var wg sync.WaitGroup
 	for _, input := range inputs {
-		for contentName, content := range input {
-			fmt.Println(contentName)
-			for _, sentenceO := range ContentParse(content, contentPath, contentName) {
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					sentence := removeReserved(sentenceO)
-					if sentenceData.AddIfAbsent(sentence) {
-						appendLine(filepath.Join(sentencesPath, sentence)+".md", fmt.Sprintf("[[%s]] \n", contentName))
-						return
-					}
-					var currentSentence SafeSlice
-					//only SentenceParse requires the original sentence to keep punctuation in the original sentence and not change meaning
-					for _, word := range SentenceParse(sentenceO, sentencesPath, contentName) {
-						wg.Add(1)
-						go func() {
-							defer wg.Done()
-							if currentSentence.AddIfAbsent(word) {
-								return
-							}
-							if wordData.AddIfAbsent(word) {
-								appendLine(filepath.Join(wordsPath, word)+".md", fmt.Sprintf("[[%s]] \n", sentence))
-								return
-							}
-							WordParse(word, wordsPath, sentence)
-						}()
-					}
-				}()
-			}
-			wg.Wait()
-			registry.CloseAll()
+		var contentName string
+		var content string
+		for contentName, content = range input {
+			break
 		}
+		fmt.Println(contentName)
+		for _, sentenceO := range ContentParse(content, contentPath, contentName) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sentence := removeReserved(sentenceO)
+				if sentenceData.AddIfAbsent(sentence) {
+					appendLine(filepath.Join(sentencesPath, sentence)+".md", fmt.Sprintf("[[%s]] \n", contentName))
+					return
+				}
+				var currentSentence SafeSlice
+				//only SentenceParse requires the original sentence to keep punctuation in the original sentence and not change meaning
+				for _, word := range SentenceParse(sentenceO, sentencesPath, contentName) {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						if currentSentence.AddIfAbsent(word) {
+							return
+						}
+						if wordData.AddIfAbsent(word) {
+							appendLine(filepath.Join(wordsPath, word)+".md", fmt.Sprintf("[[%s]] \n", sentence))
+							return
+						}
+						WordParse(word, wordsPath, sentence)
+					}()
+				}
+			}()
+		}
+		wg.Wait()
+		registry.CloseAll()
 	}
 }
 func clearDir(dir string) {
