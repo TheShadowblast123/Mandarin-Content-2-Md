@@ -179,7 +179,7 @@ func main() {
 		fmt.Println("Ran into the following error and cannot continue")
 		log.Fatal(err)
 	}
-	var inputs []map[string]string
+	inputs := make(map[string]string)
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".txt") {
 			continue
@@ -197,9 +197,7 @@ func main() {
 			fmt.Printf("Encountered following error when working with file '%s' and therefore skipping file: %v\n", entry.Name(), err)
 			continue
 		}
-		inputs = append(inputs, map[string]string{
-			name: string(content),
-		})
+		inputs[name] = string(content)
 	}
 
 	fmt.Println(len(inputs))
@@ -244,25 +242,20 @@ func main() {
 Write:
 	//Write New information
 	var wg sync.WaitGroup
-	for _, input := range inputs {
-		var contentName string
-		var content string
-		for contentName, content = range input {
-			break
-		}
-		fmt.Println(contentName)
-		for _, sentenceO := range ContentParse(content, contentPath, contentName) {
+	for name, content := range inputs {
+		divider(name)
+		for _, sentenceO := range ContentParse(content, contentPath, name) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				sentence := removeReserved(sentenceO)
 				if sentenceData.AddIfAbsent(sentence) {
-					appendLine(filepath.Join(sentencesPath, sentence)+".md", fmt.Sprintf("[[%s]] \n", contentName))
+					appendLine(filepath.Join(sentencesPath, sentence)+".md", fmt.Sprintf("[[%s]] \n", name))
 					return
 				}
 				var currentSentence SafeSlice
 				//only SentenceParse requires the original sentence to keep punctuation in the original sentence and not change meaning
-				for _, word := range SentenceParse(sentenceO, sentencesPath, contentName) {
+				for _, word := range SentenceParse(sentenceO, sentencesPath, name) {
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
@@ -280,6 +273,7 @@ Write:
 		}
 		wg.Wait()
 		registry.CloseAll()
+		divider("")
 	}
 }
 func clearDir(dir string) {
@@ -587,6 +581,7 @@ func findVowelIndex(runes []rune) int {
 		if r == 'a' || r == 'e' {
 			return i
 		}
+
 	}
 
 	// Rule 2: In 'ou', 'o' takes the tone mark
