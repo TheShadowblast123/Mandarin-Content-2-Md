@@ -192,14 +192,14 @@ func main() {
 		log.Fatalf("%s%v%s", Red, err, Reset)
 	}
 	// ONLY UNCOMMENT FOR TESTING PORPOISES
-	//*
-	if len(os.Args) > 3 {
+	/*
+		//if len(os.Args) > 3 {
 		fmt.Println("Activated temporary testing mode, deleting all previous files")
 		clearDir(contentPath)
 		clearDir(sentencesPath)
 		clearDir(wordsPath)
-	}
-	//*/
+		//}
+		//*/
 	inputs := make(map[string]string)
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.EqualFold(filepath.Ext(entry.Name()), ".txt") {
@@ -366,7 +366,11 @@ func ContentParse(input, path, contentName string) []string {
 	sentence := []rune{}
 	matcher := -1
 	hadEndPunct := false
+
 	for _, i := range input {
+		if i == ' ' {
+			continue
+		}
 		if !unicode.Is(unicode.Punct, i) {
 			if i == '\n' || i == '\r' {
 				matcher = -1
@@ -377,8 +381,10 @@ func ContentParse(input, path, contentName string) []string {
 					continue
 				}
 				ss := strings.TrimSpace(string(sentence))
-				output = append(output, ss)
-				file = append(file, fileMD(ss))
+				if canAdd(sentence, output) {
+					output = append(output, ss)
+					file = append(file, fileMD(ss))
+				}
 				sentence = []rune{}
 				continue
 			}
@@ -393,8 +399,10 @@ func ContentParse(input, path, contentName string) []string {
 				sentence = append(sentence, i)
 				if hadEndPunct {
 					ss := strings.TrimSpace(string(sentence))
-					output = append(output, ss)
-					file = append(file, fileMD(ss))
+					if canAdd(sentence, output) {
+						output = append(output, ss)
+						file = append(file, fileMD(ss))
+					}
 					sentence = []rune{}
 					hadEndPunct = false
 					continue
@@ -406,8 +414,28 @@ func ContentParse(input, path, contentName string) []string {
 				hadEndPunct = true
 				continue
 			}
+
+			sentence = append(sentence, i)
+			continue
 		}
-		if slices.Contains(endPunct, i) || hadEndPunct {
+		if hadEndPunct {
+			if len(sentence) <= 1 || !hasHan(sentence) {
+				sentence = []rune{}
+				hadEndPunct = false
+				continue
+			}
+
+			hadEndPunct = false
+			ss := strings.TrimSpace(string(sentence))
+			if canAdd(sentence, output) {
+				output = append(output, ss)
+				file = append(file, fileMD(ss))
+			}
+			sentence = []rune{i}
+			continue
+
+		}
+		if slices.Contains(endPunct, i) {
 			if len(sentence) <= 1 || !hasHan(sentence) {
 				sentence = []rune{}
 				hadEndPunct = false
@@ -416,27 +444,18 @@ func ContentParse(input, path, contentName string) []string {
 			hadEndPunct = false
 			sentence = append(sentence, i)
 			ss := strings.TrimSpace(string(sentence))
-			canAdd := true
-			for _, o := range output {
-				temp := []rune(o)
-				if slices.Equal(temp, sentence) {
-					canAdd = false
-					break
-				}
-			}
-			if canAdd {
+			if canAdd(sentence, output) {
 				output = append(output, ss)
 				file = append(file, fileMD(ss))
 			}
 			sentence = []rune{}
 			continue
 		}
-		if matcher == -1 {
-			for idx, p := range pairPunct {
-				if i == p {
-					matcher = idx
-					break
-				}
+
+		for idx, p := range pairPunct {
+			if i == p {
+				matcher = idx
+				break
 			}
 		}
 		sentence = append(sentence, i)
@@ -449,6 +468,16 @@ func ContentParse(input, path, contentName string) []string {
 	}
 	//fmt.Printf("created %s\n", outfile)
 	return output
+}
+func canAdd(input []rune, collection []string) bool {
+	for _, c := range collection {
+		temp := []rune(c)
+		if slices.Equal(temp, input) {
+			return false
+		}
+	}
+
+	return true
 }
 func fileMD(unclean string) string {
 	cleaned := removeReserved(unclean)
@@ -627,7 +656,7 @@ func findVowelIndex(runes []rune) int {
 	}
 
 	// Rule 2: In 'ou', 'o' takes the tone mark
-	for i := 0; i < len(lower)-1; i++ {
+	for i := range len(lower) - 1 {
 		if lower[i] == 'o' && lower[i+1] == 'u' {
 			return i
 		}

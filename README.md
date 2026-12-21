@@ -15,11 +15,10 @@ Content files of a pre-existing name are skipped, old notes are only appended to
 - Go 1.21+ (As far as I know)
 
 # Usage
-mc2m [notes-directory] [new-content-directory]
-- notes-directory: where markdown notes will be outputted
-- new-content-directory: where .txt files will be searched for
-## Example 
-./mc2m ./Notes ./New\ Content
+mc2m [notes-directory] [new-content-directory] [optional flag for notes reset if uncommented]
+- By default it will assume there is a `./Notes/` directory and a `./New Content/` directory
+    - if no such folders exist it will crash and not create them
+- I suggest moving 
 
 * Note: use a markdown renderer like Obsidian or Logseq
 
@@ -43,6 +42,12 @@ image examples of notes sorced from [wikipedia](https://zh.wikipedia.org/wiki/%E
 ---
 
 ## Sentence Note
+
+- Sentences are either ended by punctuation or line break
+- If there's a quotation, the parser will try to wait for the quote to end to create a sentence
+- Spaces aren't kept for reading practice
+- Sentences are limited to 255 byte file names
+
 Sentences/<sentence>.md
 
 ```md
